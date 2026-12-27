@@ -416,29 +416,47 @@ func TestAnOpeningIsTriedAgainAfterALoss(t *testing.T) {
 	})
 }
 
-func TestTheWaitsGrowAndStartAgainAfterData(t *testing.T) {
+func TestTheWaitsGrowUntilAConnectionLasts(t *testing.T) {
 	bubble(t, flow.Config{}, func(t *testing.T, c *flow.Client) {
 		steps := play(c.Stream(t.Context(), tradesETH), 9)
-		compare(t, "the messages", names(steps), strings.Repeat("Disconnected, ", 8)+"TradesSnapshot 5, Disconnected, TradesSnapshot 9")
+		compare(t, "the messages", names(steps), strings.Repeat("Disconnected, ", 8)+strings.Repeat("TradesSnapshot 5, Disconnected, ", 4)+"TradesSnapshot 7, Disconnected, TradesSnapshot 9")
 		most := 500 * time.Millisecond
-		for i, s := range steps[:10] {
+		var longest time.Duration // Of the ones after a short connection with data.
+		for i, s := range steps[:18] {
 			lost, ok := s.message.(flow.Disconnected)
 			if !ok {
-				most = 500 * time.Millisecond
+				if s.message.(flow.TradesSnapshot).Sequence == 7 {
+					most = 500 * time.Millisecond
+				}
 				continue
+			}
+			if i > 8 && i < 16 {
+				longest = max(longest, lost.RetryIn)
 			}
 			most = min(2*most, 30*time.Second)
 			if lost.RetryIn < 500*time.Millisecond || lost.RetryIn > most {
 				t.Errorf("wait %d is %v, want at most %v", i, lost.RetryIn, most)
 			}
 		}
+		// They are random: four small ones by chance happen once in millions of runs.
+		if longest <= time.Second {
+			t.Errorf("the longest wait is %v", longest)
+		}
 	}, func(*testing.T) []any {
 		var scripts []any
 		for range 8 {
 			scripts = append(scripts, func(p peer) { p.close(1001) })
 		}
+		for range 4 {
+			scripts = append(scripts, func(p peer) {
+				p.send(trades("snapshot", "e", 5))
+				p.close(4408)
+			})
+		}
 		return append(scripts, func(p peer) {
-			p.send(trades("snapshot", "e", 5))
+			p.hold() // For the request, since a pipe has no buffer.
+			p.send(trades("snapshot", "e", 7))
+			time.Sleep(30 * time.Second)
 			p.close(4408)
 		}, func(p peer) {
 			p.send(trades("snapshot", "f", 9))
@@ -621,6 +639,24 @@ func TestARetryableSubscriptionIsAskedAgainWhileTheOthersGoOn(t *testing.T) {
 			p.subscribed("3")
 			p.send(streamError(`"3"`, "unavailable", true, "500"))
 			p.subscribed("4")
+			p.send(trades("snapshot", "e", 9))
+			p.hold()
+		}}
+	})
+}
+
+func TestALossDoesNotShortenTheWaitOfASubscription(t *testing.T) {
+	bubble(t, flow.Config{}, func(t *testing.T, c *flow.Client) {
+		steps := play(c.Stream(t.Context(), tradesETH), 9)
+		compare(t, "the messages", names(steps), "Disconnected, TradesSnapshot 9")
+		compare(t, "the time", steps[1].after, 6*time.Second)
+	}, func(*testing.T) []any {
+		return []any{func(p peer) {
+			p.subscribed("1")
+			p.send(streamError(`"1"`, "unavailable", true, "6000"))
+			p.close(1001)
+		}, func(p peer) {
+			p.subscribed("1")
 			p.send(trades("snapshot", "e", 9))
 			p.hold()
 		}}

@@ -182,8 +182,10 @@ type follower struct {
 	client  *Client
 	yield   func(Message, error) bool
 	streams []*followed
-	// failures counts the ones since the last data.
+	// failures counts the connections in a row that were lost before they lasted.
 	failures int
+	// goodSince is when this connection gave its first snapshot or resumed.
+	goodSince time.Time
 
 	// These are of one connection.
 	connection   *connection
@@ -235,6 +237,11 @@ func (f *follower) run(ctx context.Context) error {
 		if err := stopped(ctx); err != nil {
 			return err
 		}
+		// Each opening costs a request of the quota, so a short connection does not end the growth.
+		if !f.goodSince.IsZero() && time.Since(f.goodSince) >= f.client.config.MaxWait {
+			f.failures = 0
+		}
+		f.goodSince = time.Time{}
 		f.failures++
 		wait, again := f.client.plan(err, f.failures)
 		if !again {
@@ -250,6 +257,12 @@ func (f *follower) run(ctx context.Context) error {
 		opening, cancel := context.WithTimeout(ctx, f.client.config.Deadline)
 		err = f.open(opening)
 		cancel()
+	}
+}
+
+func (f *follower) good() {
+	if f.goodSince.IsZero() {
+		f.goodSince = time.Now()
 	}
 }
 
@@ -275,6 +288,10 @@ func (f *follower) follow(ctx context.Context) error {
 	go f.connection.read(ctx, frames)
 	for _, s := range f.streams {
 		if s.phase == refused {
+			continue
+		}
+		// The wait that the service asked for a subscription goes on in the new connection.
+		if time.Now().Before(s.again) {
 			continue
 		}
 		s.again = time.Time{}
@@ -385,7 +402,7 @@ func (f *follower) data(ctx context.Context, kind string, m fields) error {
 	}
 	if kind == "snapshot" {
 		*s = followed{Subscription: s.Subscription, phase: live, epoch: epoch, applied: sequence}
-		f.failures = 0
+		f.good()
 		return f.emit(message)
 	}
 	next, loss := s.takes(epoch, sequence)
@@ -429,7 +446,7 @@ func (f *follower) resumed(m fields) error {
 	}
 	shown := s.lost
 	s.phase, s.id, s.lost, s.tries = live, "", false, 0
-	f.failures = 0
+	f.good()
 	if !shown {
 		return nil
 	}
