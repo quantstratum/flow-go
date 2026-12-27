@@ -550,6 +550,10 @@ func (deaf) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
 
 func TestAFailedSendKeepsTheFramesBeforeTheClose(t *testing.T) {
 	server := httptest.NewServer(service(t, func(p peer) {
+		// The pong of the client fails too.
+		soon, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		_ = p.socket.Ping(soon)
 		p.send(streamError("null", "rate_limited", true, "20"))
 		p.close(4429)
 	}, func(p peer) {

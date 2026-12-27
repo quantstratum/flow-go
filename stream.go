@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"net/http"
 	"strconv"
@@ -486,11 +487,26 @@ func (o opening) RoundTrip(request *http.Request) (*http.Response, error) {
 		transport = http.DefaultTransport
 	}
 	response, err := transport.RoundTrip(request)
-	if err != nil || response.StatusCode == http.StatusSwitchingProtocols {
-		return response, err
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode == http.StatusSwitchingProtocols {
+		if both, ok := response.Body.(io.ReadWriteCloser); ok {
+			response.Body = readToTheEnd{both}
+		}
+		return response, nil
 	}
 	defer func() { _ = response.Body.Close() }()
 	return nil, o.client.refusal(response)
+}
+
+// readToTheEnd hides a failed write. The library would stop reading when it cannot send a pong, and
+// lose what the service said before it closed. The reading finds the end.
+type readToTheEnd struct{ io.ReadWriteCloser }
+
+func (r readToTheEnd) Write(data []byte) (int, error) {
+	_, _ = r.ReadWriteCloser.Write(data)
+	return len(data), nil
 }
 
 func (c *Client) dial(ctx context.Context) (*connection, error) {
