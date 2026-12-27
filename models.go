@@ -215,7 +215,9 @@ type Event struct {
 	EndMS      int64
 	KnownMS    int64
 	Parameters map[string]string
-	Metrics    map[string]Decimal
+	// Metrics has a decimal or a word in each value, such as buy in reported_side. Use ParseDecimal
+	// only on one that you know.
+	Metrics map[string]string
 }
 
 func readEvent(f fields) Event {
@@ -229,7 +231,7 @@ func readEvent(f fields) Event {
 		EndMS:      f.integer("end_ms"),
 		KnownMS:    f.integer("known_ms"),
 		Parameters: mapOf(f, "parameters", fields.text),
-		Metrics:    mapOf(f, "metrics", fields.decimal),
+		Metrics:    mapOf(f, "metrics", fields.text),
 	}
 }
 
