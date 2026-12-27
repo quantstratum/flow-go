@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 )
@@ -22,6 +23,7 @@ func (e *ArgumentError) Error() string { return "flow: " + e.Message }
 
 // APIError says that the service refused the request or failed.
 type APIError struct {
+	// Status is 0 for an error inside a stream, which has no RequestID and no Limits either.
 	Status int
 	// Code is empty when the body is not an error of Flow, for example from a proxy. A code that
 	// this version does not know arrives as it came.
@@ -41,7 +43,10 @@ func (e *APIError) Error() string {
 	if code == "" {
 		code = "without a code"
 	}
-	return fmt.Sprintf("flow: %d %s: %s", e.Status, code, e.Message)
+	if e.Status != 0 {
+		code = fmt.Sprintf("%d %s", e.Status, code)
+	}
+	return fmt.Sprintf("flow: %s: %s", code, e.Message)
 }
 
 // ProtocolError is an answer that does not follow the contract. It is never an empty list.
@@ -69,3 +74,16 @@ func (e *DeadlineExceededError) Error() string { return "flow: no answer before 
 
 // Unwrap gives context.DeadlineExceeded.
 func (e *DeadlineExceededError) Unwrap() error { return context.DeadlineExceeded }
+
+// StreamClosedError says that the service closed the stream. After 4400 and 4401 the client does
+// not connect again.
+type StreamClosedError struct {
+	Code   int
+	Reason string
+	// retryAfterMS is the one of the last error before the close.
+	retryAfterMS *int64
+}
+
+func (e *StreamClosedError) Error() string {
+	return fmt.Sprintf("flow: the service closed the stream with %d: %s", e.Code, cmp.Or(e.Reason, "no reason"))
+}

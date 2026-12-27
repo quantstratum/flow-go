@@ -38,3 +38,28 @@ func Example() {
 		}
 	}
 }
+
+func ExampleClient_Stream() {
+	key, err := flow.NewKey(os.Getenv("FLOW_API_KEY"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	client, err := flow.NewClient(key, flow.Config{})
+	if err != nil {
+		log.Fatal(err)
+	}
+	var last []flow.Trade
+	for message, err := range client.Stream(context.Background(), flow.Subscription{Channel: flow.ChannelTrades, Market: "ETH"}) {
+		if err != nil {
+			log.Fatal(err)
+		}
+		switch m := message.(type) {
+		case flow.TradesSnapshot: // Replaces what you had, and can be empty.
+			last = m.Trades
+		case flow.TradesUpdate: // New prints.
+			last = append(last, m.Trades...)
+		default:
+			fmt.Printf("%d trades, %T %+v\n", len(last), m, m)
+		}
+	}
+}

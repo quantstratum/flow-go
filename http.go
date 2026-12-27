@@ -51,52 +51,93 @@ func (Key) Format(state fmt.State, _ rune) { _, _ = io.WriteString(state, redact
 
 // get reads one JSON object. The deadline covers every attempt and wait.
 func (c *Client) get(ctx context.Context, path string, values url.Values) (fields, Limits, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.config.Deadline)
-	defer cancel()
-	end, _ := ctx.Deadline()
 	address := c.config.BaseURL + path
 	if len(values) > 0 {
 		address += "?" + values.Encode()
 	}
+	var body any
+	var limits Limits
+	err := c.retry(ctx, func(ctx context.Context) (err error) {
+		body, limits, err = c.once(ctx, address)
+		return err
+	})
+	if err != nil {
+		return fields{}, Limits{}, err
+	}
+	return readFields(body, "answer", new(error)), limits, nil
+}
+
+func (c *Client) retry(ctx context.Context, try func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, c.config.Deadline)
+	defer cancel()
+	end, _ := ctx.Deadline()
 	for attempt := 1; ; attempt++ {
-		if err := stopped(ctx, end); err != nil {
-			return fields{}, Limits{}, err
+		if err := stopped(ctx); err != nil {
+			return err
 		}
-		body, limits, err := c.once(ctx, address)
-		if err == nil {
-			return readFields(body, "answer", new(error)), limits, nil
+		failure := try(ctx)
+		if failure == nil {
+			return nil
 		}
-		wait := c.wait(attempt)
-		again := true
-		switch failure := err.(type) {
-		case *TransportError:
-			if err := stopped(ctx, end); err != nil {
-				return fields{}, Limits{}, err
-			}
-		case *ProtocolError:
-			again = failure.Retryable
-		case *APIError:
-			again = failure.Retryable
-			if ms := failure.RetryAfterMS; ms != nil {
-				wait = time.Duration(min(*ms, math.MaxInt64/int64(time.Millisecond))) * time.Millisecond
+		if _, ok := failure.(*TransportError); ok {
+			if err := stopped(ctx); err != nil {
+				return err
 			}
 		}
+		wait, again := c.plan(failure, attempt)
 		// The caller learns the real reason now instead of a deadline later.
 		if !again || attempt >= c.config.Attempts || time.Until(end) <= wait {
-			return fields{}, Limits{}, err
+			return failure
 		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(wait):
+		sleep(ctx, wait)
+	}
+}
+
+// plan says if a failure can be tried again, and after which wait.
+func (c *Client) plan(failure error, attempt int) (time.Duration, bool) {
+	switch failure := failure.(type) {
+	case *TransportError:
+	case *ProtocolError:
+		return c.wait(attempt), failure.Retryable
+	case *APIError:
+		return c.waitOr(failure.RetryAfterMS, attempt), failure.Retryable
+	case *StreamClosedError:
+		switch failure.Code {
+		case closeBadRequest, closeUnauthorized:
+			return 0, false
+		case closeTooMany:
+			if failure.retryAfterMS == nil {
+				return time.Minute, true
+			}
+			return c.waitOr(failure.retryAfterMS, attempt), true
 		}
+	default:
+		return 0, false
+	}
+	return c.wait(attempt), true
+}
+
+func (c *Client) waitOr(ms *int64, attempt int) time.Duration {
+	if ms == nil {
+		return c.wait(attempt)
+	}
+	return time.Duration(min(*ms, math.MaxInt64/int64(time.Millisecond))) * time.Millisecond
+}
+
+func sleep(ctx context.Context, wait time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(wait):
 	}
 }
 
 // stopped looks at the clock too: a connection can see the deadline before the context does.
-func stopped(ctx context.Context, end time.Time) error {
-	if err := ctx.Err(); errors.Is(err, context.Canceled) {
+func stopped(ctx context.Context) error {
+	err := ctx.Err()
+	if errors.Is(err, context.Canceled) {
 		return fmt.Errorf("flow: the read was cancelled: %w", err)
-	} else if err != nil || !time.Now().Before(end) {
+	}
+	if end, ok := ctx.Deadline(); err != nil || ok && !time.Now().Before(end) {
 		return &DeadlineExceededError{}
 	}
 	return nil
@@ -121,27 +162,53 @@ func (c *Client) once(ctx context.Context, address string) (any, Limits, error) 
 	if err != nil {
 		return nil, Limits{}, &ArgumentError{"the address is not valid"}
 	}
-	request.Header.Set("Authorization", "Bearer "+c.key.secret())
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("User-Agent", "flow-go/"+Version)
+	request.Header = c.header()
 	response, err := c.http.Do(request)
 	if err != nil {
-		if outer, ok := errors.AsType[*url.Error](err); ok {
-			err = outer.Err
-		}
-		return nil, Limits{}, &TransportError{err}
+		return nil, Limits{}, transportError(err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	body, err := io.ReadAll(http.MaxBytesReader(nil, response.Body, c.config.MaxBodyBytes))
-	if err != nil {
-		return nil, Limits{}, bodyError(err)
-	}
-	limits := readLimits(response.Header)
 	if response.StatusCode != http.StatusOK {
-		return nil, Limits{}, apiError(response, body, limits)
+		return nil, Limits{}, c.refusal(response)
+	}
+	body, err := c.body(response)
+	if err != nil {
+		return nil, Limits{}, err
 	}
 	value, err := decodeJSON(body)
-	return value, limits, err
+	return value, readLimits(response.Header), err
+}
+
+func (c *Client) header() http.Header {
+	return http.Header{
+		"Authorization": {"Bearer " + c.key.secret()},
+		"Accept":        {"application/json"},
+		"User-Agent":    {"flow-go/" + Version},
+	}
+}
+
+func transportError(err error) error {
+	if outer, ok := errors.AsType[*url.Error](err); ok {
+		err = outer.Err
+	}
+	return &TransportError{err}
+}
+
+func (c *Client) body(response *http.Response) ([]byte, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(nil, response.Body, c.config.MaxBodyBytes))
+	if err != nil {
+		return nil, bodyError(err)
+	}
+	return body, nil
+}
+
+// refusal reads the error of an answer that is not the wanted one.
+func (c *Client) refusal(response *http.Response) error {
+	body, err := c.body(response)
+	if err != nil {
+		return err
+	}
+	return apiError(response, body)
 }
 
 func bodyError(err error) error {
@@ -155,21 +222,13 @@ func bodyError(err error) error {
 	return &TransportError{err}
 }
 
-func apiError(response *http.Response, body []byte, limits Limits) error {
+func apiError(response *http.Response, body []byte) error {
+	limits := readLimits(response.Header)
 	header := retryAfterMS(response.Header.Get("Retry-After"))
 	value, err := decodeJSON(body)
 	answer := readFields(value, "answer", &err)
-	inner := answer.child("error")
-	failure := &APIError{
-		Status:       response.StatusCode,
-		Code:         inner.text("code"),
-		Message:      inner.text("message"),
-		Retryable:    inner.boolean("retryable"),
-		RetryAfterMS: orNull(inner, "retry_after_ms", fields.integer),
-		Details:      inner.child("details").values,
-		RequestID:    answer.text("request_id"),
-		Limits:       limits,
-	}
+	failure := readError(answer.child("error"))
+	failure.Status, failure.RequestID, failure.Limits = response.StatusCode, answer.text("request_id"), limits
 	if err != nil {
 		return &APIError{
 			Status:       response.StatusCode,
@@ -185,6 +244,16 @@ func apiError(response *http.Response, body []byte, limits Limits) error {
 		failure.RetryAfterMS = header
 	}
 	return failure
+}
+
+func readError(f fields) *APIError {
+	return &APIError{
+		Code:         f.text("code"),
+		Message:      f.text("message"),
+		Retryable:    f.boolean("retryable"),
+		RetryAfterMS: orNull(f, "retry_after_ms", fields.integer),
+		Details:      f.child("details").values,
+	}
 }
 
 func retryAfterMS(header string) *int64 {

@@ -19,8 +19,7 @@ import (
 	"github.com/quantstratum/flow-go"
 )
 
-// Every REST example of the contract, through the public client. CONTRACT names its commit. The
-// examples stream-*.json are left out: the stream comes later.
+// Every REST example of the contract, through the public client. CONTRACT names its commit.
 
 const exampleKey = "qsk_example_not_a_real_key"
 
@@ -66,11 +65,16 @@ func parse[T any](t *testing.T, text string) T {
 
 func examples(t *testing.T, pattern string, count int) map[string]example {
 	t.Helper()
+	return load[example](t, pattern, count)
+}
+
+func load[T any](t *testing.T, pattern string, count int) map[string]T {
+	t.Helper()
 	paths, err := filepath.Glob(filepath.Join("testdata", "fixtures", pattern))
 	if err != nil || len(paths) != count {
 		t.Fatalf("%d examples of %s, want %d (%v)", len(paths), pattern, count, err)
 	}
-	found := map[string]example{}
+	found := map[string]T{}
 	for _, path := range paths {
 		text, err := os.ReadFile(path)
 		if err != nil {
@@ -79,7 +83,7 @@ func examples(t *testing.T, pattern string, count int) map[string]example {
 		decoder := json.NewDecoder(strings.NewReader(string(text)))
 		decoder.UseNumber()
 		decoder.DisallowUnknownFields()
-		var e example
+		var e T
 		if err := decoder.Decode(&e); err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}

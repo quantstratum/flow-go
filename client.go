@@ -30,7 +30,8 @@ type Config struct {
 	MinWait, MaxWait time.Duration
 	// MaxBodyBytes is the largest body after decompression. 32 MiB by default.
 	MaxBodyBytes int64
-	// Transport is http.DefaultTransport by default. It sees the key in the header.
+	// Transport is http.DefaultTransport by default. It sees the key in the header. For a stream the
+	// body of its 101 answer must be an io.ReadWriteCloser, as http.Transport gives it.
 	Transport http.RoundTripper
 }
 

@@ -1,9 +1,9 @@
 # flow-go
 
-Read only Go client for the QuantStratum Flow data API, version 1. It uses only the standard library.
+Read only Go client for the QuantStratum Flow data API, version 1.
 
-**Draft.** The service is not open and no key exists yet. This client follows the REST contract of Flow at
-the commit in `CONTRACT` and passes its 41 REST examples, copied to `testdata/fixtures`. The stream comes later.
+**Draft.** The service is not open and no customer has a key yet. This client follows the contract of Flow at the
+commit in `CONTRACT` and passes its examples of REST and of the stream, copied to `testdata/fixtures`.
 
 ```go
 key, err := flow.NewKey(os.Getenv("FLOW_API_KEY"))
@@ -43,6 +43,40 @@ for page, err := range client.TradePages(ctx, "ETH") { // Every page.
 * Reads that can be tried again are tried up to four times within `Config.Deadline`. Cancel the context to stop a read:
   `errors.Is` finds `context.Canceled` and `context.DeadlineExceeded`.
 * The key is only for servers. It travels in a header, and the client does not follow redirects.
+
+## Stream
+
+```go
+for message, err := range client.Stream(ctx,
+	flow.Subscription{Channel: flow.ChannelTrades, Market: "ETH"},
+	flow.Subscription{Channel: flow.ChannelBook, Market: "ETH"},
+) {
+	if err != nil {
+		log.Fatal(err)
+	}
+	switch m := message.(type) {
+	case flow.TradesSnapshot: // Replaces what you had, and can be empty.
+		last = m.Trades
+	case flow.TradesUpdate: // New prints.
+		last = append(last, m.Trades...)
+	case flow.BookSnapshot:
+		book = m.Book // A whole book, or nil when there is none.
+	case flow.BookUpdate:
+		book = m.Book
+	case flow.Disconnected:
+		fmt.Println("old data for now, next try in", m.RetryIn)
+	default: // StreamGap, Resumed and Refused.
+		fmt.Printf("%T %+v\n", m, m)
+	}
+}
+```
+
+* The client keeps the order, asks for what it missed and connects again alone. After a `Disconnected`, each subscription gives
+  `Resumed` (nothing was lost) or a new snapshot (prints in between can be missing: ask `Trades` later).
+* `StreamGap` is a time that Flow did not see. While it lasts its `ToMS` is nil. Another one with the same `FromMS` ends it.
+* `Refused` ends one subscription and the others go on. A key that is not valid ends all with `APIError` or `StreamClosedError`.
+* Read without long pauses. The service closes the connection of a slow reader, and then the client resumes.
+* Leave the loop or cancel the context to stop. The WebSocket is `github.com/coder/websocket`, the only dependency.
 
 There are no orders, wallets, signing or paper trading. Publication and licence are not decided, so there is no tag.
 
