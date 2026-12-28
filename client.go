@@ -117,7 +117,8 @@ func To(ms int64) Option { return numberOption("to", ms) }
 // Limit is the most rows of a page.
 func Limit(rows int64) Option { return numberOption("limit", rows) }
 
-// Cursor starts at a page: the NextCursor of the one before it, with the same other parameters.
+// Cursor starts at a page: the NextCursor of the one before it, for the same market and method.
+// Limit can change.
 func Cursor(cursor string) Option { return Option{name: "cursor", text: cursor} }
 
 // InMarket keeps the events of one market.
