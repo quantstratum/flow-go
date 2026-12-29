@@ -43,6 +43,24 @@ func readGap(f fields) Gap {
 	return Gap{FromMS: f.integer("from_ms"), ToMS: f.integer("to_ms"), Reason: f.text("reason")}
 }
 
+// Unexamined is a kind of event that Flow did not look for in the part [FromMS, ToMS) of the
+// window. Reason is such as not_applied or no_level, and other values can be added.
+type Unexamined struct {
+	Kind   string
+	FromMS int64
+	ToMS   int64
+	Reason string
+}
+
+func readUnexamined(f fields) Unexamined {
+	return Unexamined{
+		Kind:   f.text("kind"),
+		FromMS: f.integer("from_ms"),
+		ToMS:   f.integer("to_ms"),
+		Reason: f.text("reason"),
+	}
+}
+
 // Coverage is what is missing. No rows and Complete is a quiet market. No rows and a gap is not
 // known.
 type Coverage struct {
@@ -50,15 +68,22 @@ type Coverage struct {
 	Complete  bool
 	ThroughMS *int64
 	Gaps      []Gap
+	// NotExamined comes only in the events of one market: the kinds that Flow did not look for,
+	// also when Complete is true. Empty is that it looked for all. Nil is that it does not say.
+	NotExamined []Unexamined
 }
 
 func readCoverage(f fields) Coverage {
-	return Coverage{
+	coverage := Coverage{
 		Dataset:   f.text("dataset"),
 		Complete:  f.boolean("complete"),
 		ThroughMS: orNull(f, "through_ms", fields.integer),
 		Gaps:      rows(f, "gaps", readGap),
 	}
+	if _, ok := f.values["not_examined"]; ok {
+		coverage.NotExamined = rows(f, "not_examined", readUnexamined)
+	}
+	return coverage
 }
 
 // Market is one market of the catalog. Dex is empty for the main list of the venue.

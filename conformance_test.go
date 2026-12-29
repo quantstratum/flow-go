@@ -146,6 +146,8 @@ func prepare(t *testing.T, c *flow.Client, path string, given object) call {
 			options = append(options, flow.Cursor(value.(string)))
 		case "market":
 			options = append(options, flow.InMarket(value.(string)))
+		case "kind":
+			options = append(options, flow.OfKind(value.(string)))
 		default:
 			t.Fatalf("unknown parameter %q", name)
 		}
@@ -329,7 +331,7 @@ func checkRequest(t *testing.T, sent *http.Request, e example) {
 }
 
 func TestExamples(t *testing.T) {
-	for name, e := range examples(t, "rest-*.json", 39) {
+	for name, e := range examples(t, "rest-*.json", 41) {
 		t.Run(name, func(t *testing.T) {
 			var sent []*http.Request
 			last := false
@@ -372,6 +374,37 @@ func TestExamples(t *testing.T) {
 					t.Fatalf("%d pages and %d requests, want 2 (%v)", pages, len(sent), err)
 				}
 				checkQuery(t, sent[1], next.(object))
+			}
+		})
+	}
+}
+
+func TestKindsNotExamined(t *testing.T) {
+	e := examples(t, "rest-events-kind-*.json", 1)["rest-events-kind-not-examined"]
+	one := flow.Unexamined{Kind: "depth-shock", FromMS: 1798286400000, ToMS: 1798372800000, Reason: "not_applied"}
+	for name, want := range map[string][]flow.Unexamined{"one": {one}, "none": {}, "absent": nil} {
+		t.Run(name, func(t *testing.T) {
+			body := parse[object](t, e.Response.Body)
+			switch name {
+			case "none":
+				body["coverage"].(object)["not_examined"] = []any{}
+			case "absent":
+				delete(body["coverage"].(object), "not_examined")
+			}
+			text, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := newClient(t, flow.Config{}, func(*http.Request) (*http.Response, error) {
+				return answer(200, string(text)), nil
+			})
+			page, err := c.Events(t.Context(), flow.InMarket("SOL"), flow.OfKind("depth-shock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// It tells nil from empty.
+			if found := page.Coverage.NotExamined; !reflect.DeepEqual(found, want) {
+				t.Errorf("%#v, want %#v", found, want)
 			}
 		})
 	}
@@ -455,12 +488,15 @@ func broken(raw any, whole any, give func(name string, body any)) {
 			if strings.Contains(name, "_new_") {
 				continue
 			}
-			delete(raw, name)
-			give(name+" is missing", whole)
-			raw[strings.ToUpper(name)] = value
-			give(name+" in capitals", whole)
-			delete(raw, strings.ToUpper(name))
-			raw[name] = value
+			// The only field that can be left out.
+			if name != "not_examined" {
+				delete(raw, name)
+				give(name+" is missing", whole)
+				raw[strings.ToUpper(name)] = value
+				give(name+" in capitals", whole)
+				delete(raw, strings.ToUpper(name))
+				raw[name] = value
+			}
 			if !slices.Contains(free, name) {
 				broken(value, whole, give)
 			}
@@ -473,7 +509,7 @@ func broken(raw any, whole any, give func(name string, body any)) {
 }
 
 func TestEveryFieldIsReadAndRequired(t *testing.T) {
-	for name, e := range examples(t, "rest-*.json", 39) {
+	for name, e := range examples(t, "rest-*.json", 41) {
 		if e.Expected["result"] != "ok" {
 			continue
 		}
