@@ -105,7 +105,7 @@ What the main types have:
 It needs Go 1.27.5 or later. The package is not in a public registry yet: install it from its tag.
 
 ```sh
-go get github.com/quantstratum/flow-go@v0.2.0
+go get github.com/quantstratum/flow-go@v0.2.1
 ```
 
 The name of the package is `flow`.
