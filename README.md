@@ -1,3 +1,4 @@
+[![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Version](https://img.shields.io/github/v/tag/quantstratum/flow-go?label=version)](https://github.com/quantstratum/flow-go/tags)
 [![Flow API](https://img.shields.io/badge/flow%20api-v1%20draft%205-purple)](./CONTRACT)
 [![Go](https://img.shields.io/badge/go-1.27.5%2B-00ADD8)](#installation)
@@ -402,6 +403,7 @@ flow-go/
 ├── examples/             # history and live
 ├── testdata/fixtures/    # Fixtures of the contract
 ├── CONTRACT              # Commit of the contract
+├── LICENSE
 ├── Makefile
 └── go.mod
 ```
@@ -430,7 +432,7 @@ It needs only Go and a C compiler for the race detector.
 
 ## License
 
-There is no license yet, so all rights are reserved until one is published here.
+MIT; see [LICENSE](./LICENSE). It covers this client. The Flow service is proprietary software of QuantStratum.
 
 ## Contact Information
 
