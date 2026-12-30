@@ -18,7 +18,7 @@ It is read only. There are no orders, wallets, signing or paper trading.
 
 ## Service Compatibility
 
-The contract of the service is pinned by its commit in [`CONTRACT`](./CONTRACT). Its 54 examples of REST, of retries and of the stream are in [`testdata/fixtures`](./testdata/fixtures), and the tests run them all.
+The contract of the service is pinned by its commit in [`CONTRACT`](./CONTRACT). Its 56 examples of REST, of retries and of the stream are in [`testdata/fixtures`](./testdata/fixtures), and the tests run them all.
 
 | `flow-go` | Flow API | Contract | REST | Stream |
 |---|---|---|---|---|
